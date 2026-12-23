@@ -69,10 +69,10 @@ public:
             error.clear();
             mathMs = result->metadata.at("generation_ms").get<double>();
             totalMs = result->elapsedMs;
-            lines = result->metadata.value("primitive", std::string("points")) == "lines";
+            primitive = result->metadata.value("primitive", std::string("points"));
             population = result->metadata.value("population", false);
             populationLimited = result->metadata.value("population_limited", false);
-            starLayer = std::move(result->stars);
+            secondaryLayer = drawsLuminousBoxes() ? std::move(result->curves) : std::move(result->stars);
             return std::move(result->points);
         }
         return {};
@@ -92,14 +92,17 @@ public:
             }
             ImGui::EndCombo();
         }
-        bool selectedLines = false, selectedPopulation = false;
+        bool selectedLines = false, selectedBoxes = false, selectedPopulation = false;
         for (const auto& item : catalog)
             if (item.at("id") == selected) {
-                selectedLines = item.value("primitive", std::string("points")) == "lines";
+                const auto type = item.value("primitive", std::string("points"));
+                selectedLines = type == "lines";
+                selectedBoxes = type == "luminous_boxes";
                 selectedPopulation = item.value("population", false);
             }
         bool edited = false;
         if (selectedLines) ImGui::TextUnformatted(selectedPopulation ? "Curves + star population" : "Curve preview");
+        else if (selectedBoxes) ImGui::TextUnformatted("Luminous boxes / additive light");
         else edited = ImGui::SliderInt("Stars", &count, 1000, 1000000, "%d", ImGuiSliderFlags_Logarithmic);
         edited |= ImGui::InputInt("Seed", &seed);
         seed = std::max(seed, 0);
@@ -227,7 +230,7 @@ public:
                     if (entry.value("section", std::string{}) == "population") drawParameter(entry);
                 if (populationLimited) ImGui::TextWrapped("Star limit reached; density reduced to fit 1,000,000 stars.");
             }
-            if ((!selectedLines || selectedPopulation) && ImGui::CollapsingHeader("Postprocessing", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (selectedBoxes || ((!selectedLines || selectedPopulation) && ImGui::CollapsingHeader("Postprocessing", ImGuiTreeNodeFlags_DefaultOpen))) {
                 ImGui::Indent();
                 std::vector<std::string> groups;
                 for (const auto& entry : item.at("parameters")) {
@@ -272,9 +275,10 @@ public:
     }
 
     bool busy() const { return service.busy() || dirty; }
-    bool drawsLines() const { return lines; }
+    bool drawsLines() const { return primitive == "lines"; }
+    bool drawsLuminousBoxes() const { return primitive == "luminous_boxes"; }
     bool hasPopulation() const { return population; }
-    std::vector<Point> takeStarLayer() { return std::move(starLayer); }
+    std::vector<Point> takeSecondaryLayer() { return std::move(secondaryLayer); }
     void handleShortcuts(bool cameraCaptured) {
         const auto& io = ImGui::GetIO();
         if ((cameraCaptured || (!io.WantCaptureKeyboard && !io.WantTextInput)) &&
@@ -293,11 +297,11 @@ private:
     std::string selected, fingerprint, error, warnings;
     int count = 100000, seed = 42;
     bool watchFiles = true, autoApply = true, dirty = false;
-    bool lines = false; // Describes the last successful buffer, not the pending selection.
+    std::string primitive = "points"; // Last successful buffer, not the pending selection.
     bool population = false, populationLimited = false;
     bool blockUnits = false;
     float legacyDisplayScale = 16;
-    std::vector<Point> starLayer;
+    std::vector<Point> secondaryLayer;
     double lastScan = 0, lastEdit = 0;
     unsigned long long editRevision = 0;
     std::mt19937 random{std::random_device{}()};

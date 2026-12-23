@@ -45,6 +45,8 @@ class PointRenderer {
     GLuint vao = 0, vbo = 0, program = 0;
     GLuint cubeVao = 0, cubeMesh = 0, cubeProgram = 0;
     GLint cubeMatrixLocation = -1, cubeScaleLocation = -1;
+    GLuint luminousProgram = 0;
+    GLint luminousMatrixLocation = -1, luminousEyeLocation = -1;
     GLint matrixLocation = -1, sizeLocation = -1, roundLocation = -1;
     GLint projectionScaleLocation = -1, sizeLimitsLocation = -1;
     float sizeLimits[2] = {1.0f, 1.0f};
@@ -127,6 +129,55 @@ void main() {
 })");
         cubeMatrixLocation = glGetUniformLocation(cubeProgram, "viewProjection");
         cubeScaleLocation = glGetUniformLocation(cubeProgram, "sizeScale");
+        luminousProgram = renderProgram(R"(#version 330 core
+layout(location=0) in vec3 position;
+layout(location=1) in vec3 color;
+layout(location=2) in float starSize;
+layout(location=3) in vec3 corner;
+layout(location=5) in vec3 shape;
+uniform mat4 viewProjection;
+uniform vec3 eye;
+flat out vec3 halfSize;
+flat out vec3 localEye;
+flat out vec3 emission;
+out vec3 localExit;
+void main() {
+    halfSize = 0.5 * starSize * shape;
+    localEye = eye - position;
+    emission = color;
+    localExit = 2.0 * corner * halfSize;
+    gl_Position = viewProjection * vec4(position + localExit, 1.0);
+})", R"(#version 330 core
+flat in vec3 halfSize;
+flat in vec3 localEye;
+flat in vec3 emission;
+in vec3 localExit;
+out vec4 fragColor;
+void main() {
+    // The rasterized back face is the exit. Intersect the slabs backwards
+    // from there to avoid subtracting two large eye-relative distances.
+    vec3 ray = localExit - localEye;
+    float path = length(ray);
+    if (!(path > 0.0)) discard;
+    vec3 direction = ray / path;
+    vec3 exitPoint = clamp(localExit, -halfSize, halfSize);
+    for (int axis = 0; axis < 3; ++axis) {
+        float speed = abs(direction[axis]);
+        if (speed == 0.0) {
+            if (abs(exitPoint[axis]) >= halfSize[axis]) discard;
+        } else {
+            float span = halfSize[axis] + sign(direction[axis]) * exitPoint[axis];
+            // Divide only when this slab shortens the path. This avoids
+            // dividing by tiny components on effectively parallel rays.
+            if (span < path * speed) path = span / speed;
+        }
+    }
+    // The initial limit is the eye itself, including when it is inside.
+    if (!(path > 0.0)) discard;
+    fragColor = vec4(emission * path, 0.0);
+})");
+        luminousMatrixLocation = glGetUniformLocation(luminousProgram, "viewProjection");
+        luminousEyeLocation = glGetUniformLocation(luminousProgram, "eye");
         // A reusable unit cube: two triangles per face, with flat normals.
         struct Vertex { glm::vec3 position, normal; };
         std::vector<Vertex> vertices;
@@ -168,6 +219,7 @@ void main() {
         glDeleteBuffers(1, &cubeMesh);
         glDeleteVertexArrays(1, &cubeVao);
         glDeleteProgram(cubeProgram);
+        glDeleteProgram(luminousProgram);
     }
     PointRenderer(const PointRenderer&) = delete;
     PointRenderer& operator=(const PointRenderer&) = delete;
@@ -201,6 +253,49 @@ void main() {
         glDrawArraysInstanced(GL_TRIANGLES, 0, 36, count);
         glBindVertexArray(0);
         glDisable(GL_CULL_FACE);
+    }
+
+    // Perspective camera; RGB is emission per world unit, not face color.
+    void drawLuminousBoxes(const glm::mat4& matrix, const glm::vec3& eye) const {
+        if (count == 0) return;
+        const GLboolean blend = glIsEnabled(GL_BLEND);
+        const GLboolean cull = glIsEnabled(GL_CULL_FACE);
+        const GLboolean depthTest = glIsEnabled(GL_DEPTH_TEST);
+        GLint srcRGB, dstRGB, srcAlpha, dstAlpha, equationRGB, equationAlpha;
+        GLint cullMode, frontFace, oldProgram, oldVao;
+        glGetIntegerv(GL_BLEND_SRC_RGB, &srcRGB);
+        glGetIntegerv(GL_BLEND_DST_RGB, &dstRGB);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA, &srcAlpha);
+        glGetIntegerv(GL_BLEND_DST_ALPHA, &dstAlpha);
+        glGetIntegerv(GL_BLEND_EQUATION_RGB, &equationRGB);
+        glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &equationAlpha);
+        glGetIntegerv(GL_CULL_FACE_MODE, &cullMode);
+        glGetIntegerv(GL_FRONT_FACE, &frontFace);
+        glGetIntegerv(GL_CURRENT_PROGRAM, &oldProgram);
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVao);
+
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+        glDisable(GL_DEPTH_TEST); // No depth rejection or writes for this additive pass.
+        glEnable(GL_CULL_FACE);
+        glFrontFace(GL_CCW);
+        glCullFace(GL_FRONT); // One exit surface per box and sightline.
+        glUseProgram(luminousProgram);
+        glUniformMatrix4fv(luminousMatrixLocation, 1, GL_FALSE, glm::value_ptr(matrix));
+        glUniform3fv(luminousEyeLocation, 1, glm::value_ptr(eye));
+        glBindVertexArray(cubeVao);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 36, count);
+
+        glBindVertexArray(oldVao);
+        glUseProgram(oldProgram);
+        glCullFace(cullMode);
+        glFrontFace(frontFace);
+        glBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+        glBlendEquationSeparate(equationRGB, equationAlpha);
+        if (!cull) glDisable(GL_CULL_FACE);
+        if (!blend) glDisable(GL_BLEND);
+        if (depthTest) glEnable(GL_DEPTH_TEST);
     }
 };
 

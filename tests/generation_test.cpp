@@ -132,6 +132,14 @@ int main(int argc, char** argv) {
             require(!invalid.error.empty(), "Persistent worker accepted invalid points");
             const auto recovered = serviceRun(service, request("hot"));
             require(recovered.error.empty() && recovered.points.front().position.x == 9, "Worker did not recover after an error");
+            write(hot, "PRIMITIVE = 'luminous_boxes'\nNATIVE_BLOCKS = True\n"
+                       "def generate(count, seed):\n    return [[1,2,3]], [[.25,.5,0]], [[.5,8,1]]\n");
+            const auto boxes = serviceRun(service, request("hot"));
+            require(boxes.error.empty(), boxes.error);
+            require(boxes.metadata.at("primitive") == "luminous_boxes" && boxes.points.size() == 1 &&
+                    boxes.points.front().size * boxes.points.front().shape == glm::vec3(.5f, 8, 1) &&
+                    boxes.points.front().color == glm::vec3(.25f, .5f, 0) && boxes.stars.empty(),
+                    "Reloading as luminous boxes lost dimensions or emission");
             write(hot, prefix + "3), np.ones((count,3))\n");
         }
         {

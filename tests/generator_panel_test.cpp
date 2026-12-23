@@ -56,7 +56,8 @@ void checkZoneSlider() {
     io.AddMouseButtonEvent(0, false); frame(true);
 }
 
-nlohmann::json checkStartup(const nlohmann::json& saved, bool lines = false, bool population = false, bool blockUnits = false) {
+nlohmann::json checkStartup(const nlohmann::json& saved, bool lines = false, bool population = false,
+                            bool blockUnits = false, bool luminousBoxes = false) {
     GeneratorPanel panel(saved, blockUnits);
     const auto started = std::chrono::steady_clock::now();
     bool loaded = false;
@@ -73,10 +74,13 @@ nlohmann::json checkStartup(const nlohmann::json& saved, bool lines = false, boo
         ImGui::Render();
         if (!panel.lastError().empty()) throw std::runtime_error(panel.lastError());
         if (loaded) {
-            if (panel.drawsLines() != lines)
+            if (panel.drawsLines() != lines || panel.drawsLuminousBoxes() != luminousBoxes)
                 throw std::runtime_error("Wrong primitive for uploaded geometry");
-            if (panel.hasPopulation() != population || panel.takeStarLayer().empty() == population)
-                throw std::runtime_error("Wrong star layer for uploaded geometry");
+            const auto layer = panel.takeSecondaryLayer();
+            if (panel.hasPopulation() != population || layer.empty() == (population || luminousBoxes))
+                throw std::runtime_error("Wrong secondary layer for uploaded geometry");
+            if (luminousBoxes && layer.size() % 2 != 0)
+                throw std::runtime_error("Incomplete source curve segments");
             if (panel.settings().at("script").get<std::string>().empty())
                 throw std::runtime_error("Generator selection missing after startup");
             return panel.settings();
@@ -104,6 +108,8 @@ int main() {
         saved["count"] = 1234;
         saved["parameters"] = {{"filaments", {{"nodes", 25}, {"star_size", 0.1}}}};
         checkStartup(saved);
+        saved["script"] = "aurora";
+        checkStartup(saved, false, false, true, true);
         saved["script"] = "grown_filaments";
         checkStartup(saved, true);
         saved["script"] = "stochastic_filaments";

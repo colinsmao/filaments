@@ -25,6 +25,7 @@ struct GenerationResult {
     nlohmann::json metadata = nlohmann::json::object();
     std::vector<Point> points;
     std::vector<Point> stars; // Optional population layer accompanying line geometry.
+    std::vector<Point> curves; // Optional source line pairs accompanying luminous boxes.
     std::string error;
     double elapsedMs = 0;
     bool cancelled = false;

@@ -45,6 +45,8 @@ int main(int argc, char** argv) {
         plot.round = plot.showAxes = plot.vsync = false;
         plot.showCurves = false;
         plot.showStars = true;
+        plot.showBoxCurves = true;
+        plot.showLuminousBoxes = false;
         plot.background[0] = 0.25f;
         plot.camera.target = {3, -4, 5};
         plot.camera.yaw = 160;
@@ -85,6 +87,7 @@ int main(int argc, char** argv) {
                     "Partial autosave must recover old plot without doubling speed");
         }
         require(restored.generator == plot.generator && restored.renderMode == 1 && restored.sizeScale == 2.25f &&
+                restored.showBoxCurves && !restored.showLuminousBoxes &&
                 !restored.round && !restored.showAxes && !restored.vsync && !restored.showCurves && restored.showStars && restored.background[0] == 0.25f &&
                 restored.hasCamera && restored.camera.target == plot.camera.target && restored.camera.yaw == 160 &&
                 restored.camera.pitch == -22 && restored.camera.distance == 12, "Plot configuration did not round-trip");
@@ -92,6 +95,7 @@ int main(int argc, char** argv) {
             "parameters":{"galaxy":{"arms":4,"bad":"text"},"broken":[]}},"size_scale":-2,
             "background":"bad","camera":{"target":"bad"},"round_points":5})";
         const auto badPlot = loadPlotSettings(plotPath);
+        require(!badPlot.showBoxCurves && badPlot.showLuminousBoxes, "Old plots should show the aurora without curves");
         require(badPlot.generator["count"] == 1000000 && badPlot.generator["seed"] == 0 &&
                 badPlot.generator["parameters"]["galaxy"]["arms"] == 4 &&
                 !badPlot.generator["parameters"]["galaxy"].contains("bad") && badPlot.sizeScale == 0.05f &&

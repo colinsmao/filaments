@@ -2788,9 +2788,9 @@ class Generators(unittest.TestCase):
         catalog, modules, errors = worker.load_catalog(ROOT / "generators")
         self.assertFalse(errors)
         for entry in catalog:
+            has_star_processing = entry["primitive"] == "points" or entry["population"]
             self.assertEqual(sum(p["key"] == "fade" for p in entry["parameters"]),
-                             0 if (entry["primitive"] == "lines" and not entry["population"])
-                             or getattr(modules[entry['id']], 'NATIVE_AXIS_FADE', False) else 1)
+                             int(has_star_processing and not getattr(modules[entry['id']], 'NATIVE_AXIS_FADE', False)))
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "stars.bin"
             for name in ("galaxy", "filaments", "zeldovich", "noise_filament_curves"):
@@ -3134,8 +3134,8 @@ class Generators(unittest.TestCase):
         self.assertFalse(errors)
         for entry in catalog:
             module = modules[entry["id"]]
-            if entry["primitive"] == "lines":
-                continue  # Geometry-controlled counts covered by the line preview tests.
+            if entry["primitive"] != "points":
+                continue  # Geometry-controlled counts use their own preview tests.
             for count in (1, 10000):
                 a, color, sizes = module.generate(count, 42)
                 b, _, repeated_sizes = module.generate(count, 42)
@@ -3168,6 +3168,250 @@ class Generators(unittest.TestCase):
             self.assertEqual(result["params"]["radius"], 30)
             self.assertEqual(output.stat().st_size, 16 + 100 * 28)
             self.assertEqual(output.read_bytes()[:8], b"FSTAR002")
+
+    def test_aurora_controls_and_luminous_box_binary_round_trip(self):
+        import struct
+
+        catalog, modules, errors = worker.load_catalog(ROOT / "generators", block_units=True, density_graph=True)
+        self.assertFalse(errors)
+        schema = next(item for item in catalog if item["id"] == "aurora")
+        self.assertEqual(schema["primitive"], "luminous_boxes")
+        self.assertTrue(schema["native_blocks"])
+        self.assertFalse(schema["population"])
+        self.assertCountEqual([p["key"] for p in schema["parameters"]], [
+            "curtains", "ray_height", "brightness", "curtain_length", "separation",
+            "large_amplitude", "large_wavelength", "small_amplitude", "small_wavelength",
+            "ray_spacing", "ray_thickness", "missing_probability", "gap_count", "gap_width",
+            "height_variation", "intensity_variation",
+        ])
+        aurora = modules["aurora"]
+        expected = aurora.generate(count=1, seed=42)
+        hooked, paths, colors = aurora.generate_with_curves(count=1, seed=42)
+        for original, with_curves in zip(expected, hooked):
+            np.testing.assert_array_equal(original, with_curves)
+        for original, repeated in zip(expected, aurora.generate(count=10_000, seed=42)):
+            np.testing.assert_array_equal(original, repeated)
+        centers, emission, dimensions = expected
+        self.assertFalse(np.array_equal(centers, aurora.generate(count=1, seed=43)[0]))
+        self.assertGreater(len(centers), len(aurora.generate(count=1, seed=42, curtains=1)[0]))
+        self.assertGreater(np.ptp(centers[:, 2]), 60)
+        self.assertTrue((centers[:, 1] > 0).all())
+        bright, tall = aurora.generate(1, 42, brightness=0.15), aurora.generate(1, 42, ray_height=102)
+        np.testing.assert_array_equal(bright[0], centers)
+        np.testing.assert_array_equal(bright[2], dimensions)
+        np.testing.assert_allclose(bright[1], 2 * emission)
+        np.testing.assert_array_equal(tall[0][:, [0, 2]], centers[:, [0, 2]])
+        np.testing.assert_allclose(tall[2][:, 1], 1.5 * dimensions[:, 1])
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "points.bin"
+            for block_units in (False, True):
+                result = worker.generate_request(dict(generator="aurora", seed=42, count=17,
+                    world_units="blocks" if block_units else "", density_graph=True, legacy_display_scale=32,
+                    params={"fade": 1, "pp_merge": 1, "pp_warp": 1, "pop_density": 10}),
+                    ROOT / "generators", output)
+                self.assertTrue(result["ok"], result.get("error"))
+                self.assertEqual(result["primitive"], schema["primitive"])
+                self.assertFalse(result["population"])
+                self.assertEqual(result["count"], len(centers))
+                self.assertEqual(result["requested_count"], 17)
+                self.assertNotIn("star_count", result)
+                self.assertFalse(output.with_suffix(".stars.bin").exists())
+                data = output.read_bytes()
+                self.assertEqual(struct.unpack("<8sQ", data[:16]), (b"FSTAR003", len(centers)))
+                boxes = np.frombuffer(data[16:], dtype="<f4").reshape(len(centers), 10)
+                np.testing.assert_array_equal(boxes[:, :3], centers.astype("<f4"))
+                np.testing.assert_array_equal(boxes[:, 3:6], emission.astype("<f4"))
+                np.testing.assert_array_equal(boxes[:, 6], dimensions.max(axis=1).astype("<f4"))
+                np.testing.assert_allclose(boxes[:, 6, None] * boxes[:, 7:], dimensions, rtol=2e-7)
+                curve_data = output.with_suffix(".curves.bin").read_bytes()
+                vertex_count = sum(2 * (len(path) - 1) for path in paths)
+                self.assertEqual(result["curve_vertex_count"], vertex_count)
+                self.assertEqual(struct.unpack("<8sQ", curve_data[:16]), (b"FSTAR002", vertex_count))
+                vertices = np.frombuffer(curve_data[16:], dtype="<f4").reshape(vertex_count, 7)
+                offset = 0
+                for path, color in zip(paths, colors):
+                    end = offset + 2 * (len(path) - 1)
+                    np.testing.assert_array_equal(vertices[offset:end:2, :3], path[:-1].astype("<f4"))
+                    np.testing.assert_array_equal(vertices[offset+1:end:2, :3], path[1:].astype("<f4"))
+                    np.testing.assert_array_equal(vertices[offset:end, 3:6],
+                                                  np.tile(np.asarray(color, dtype="<f4"), (end - offset, 1)))
+                    offset = end
+                self.assertEqual(offset, vertex_count)
+                np.testing.assert_array_equal(vertices[:, 6], np.ones(vertex_count))
+
+    def test_aurora_curves_follow_unmasked_ray_bases(self):
+        _, modules, _ = worker.load_catalog(ROOT / "generators")
+        aurora = modules["aurora"]
+        (centers, _, dimensions), paths, colors = aurora.generate_with_curves(1, 42, curtains=4)
+        self.assertEqual([len(path) for path in paths], [380, 348, 316, 284])
+        self.assertEqual(len(set(map(tuple, colors))), 4)
+        bases = {tuple(p[[0, 2]]): p[1] - height / 2
+                 for p, height in zip(centers[::16], dimensions[::16, 1])}
+        matched = 0
+        for path in paths:
+            mask = [(x, z) in bases for x, _, z in path]
+            self.assertTrue(any(mask))
+            self.assertFalse(all(mask))  # The curve also includes samples where rays are absent.
+            for x, y, z in path[mask]:
+                self.assertAlmostEqual(y, bases[x, z])
+                matched += 1
+        self.assertEqual(matched, len(bases))
+
+    def test_aurora_masks_preserve_curves_and_retained_rays(self):
+        _, modules, _ = worker.load_catalog(ROOT / "generators")
+        generate = modules["aurora"].generate_with_curves
+        full, paths, _ = generate(1, 42, missing_probability=0, gap_count=0)
+        xz = [0, 2]
+        np.testing.assert_array_equal(full[0][::16, xz], np.concatenate(paths)[:, xz])
+        indices = {tuple(base): i for i, base in enumerate(full[0][::16, xz])}
+        for controls in (dict(gap_width=0), dict(gap_count=2), dict(gap_count=2, gap_width=0.5),
+                         dict(gap_count=0, missing_probability=0.3)):
+            with self.subTest(**controls):
+                boxes, masked_paths, _ = generate(1, 42, **({"missing_probability": 0} | controls))
+                for actual, expected in zip(masked_paths, paths):
+                    np.testing.assert_array_equal(actual, expected)
+                self.assertEqual(len(masked_paths), len(paths))
+                self.assertEqual(len(boxes[0]) == len(full[0]), controls.get("gap_width") == 0)
+                retained = np.array([indices[tuple(base)] for base in boxes[0][::16, xz]])
+                self.assertTrue(np.all(np.diff(retained) > 0))
+                for actual, expected in zip(boxes, full):
+                    np.testing.assert_array_equal(actual.reshape(-1, 16, 3), expected.reshape(-1, 16, 3)[retained])
+
+    def test_aurora_curtain_geometry_controls(self):
+        _, modules, _ = worker.load_catalog(ROOT / "generators")
+        aurora = modules["aurora"]
+        defaults = {p["key"]: p["default"] for p in aurora.PARAMETERS}
+
+        def paths(**params):
+            return aurora.generate_with_curves(1, 42, curtains=2, **params)[1]
+
+        straight = dict(large_amplitude=0, small_amplitude=0)
+        flat = paths(**straight)
+        for path in flat:
+            self.assertTrue(np.all(np.diff(path[:, 0]) > 0))
+            np.testing.assert_allclose(path[:, 2], path[0, 2])
+        spaced = paths(separation=36, **straight)
+        self.assertAlmostEqual(spaced[0][0, 2] - spaced[1][0, 2], 36)
+        self.assertLess(np.ptp(paths(curtain_length=160, **straight)[0][:, 0]), np.ptp(flat[0][:, 0]))
+        self.assertLess(len(paths(ray_spacing=1)[0]), len(paths()[0]))
+        self.assertLess(len(paths()[0]), len(paths(ray_spacing=0.3)[0]))
+        for family in ("large", "small"):
+            amplitude, wavelength = f"{family}_amplitude", f"{family}_wavelength"
+            fold = straight | {amplitude: defaults[amplitude]}
+            with self.subTest(family=family):
+                folded = paths(**fold)[0]
+                self.assertFalse(np.allclose(folded[:, [0, 2]], flat[0][:, [0, 2]]))
+                self.assertFalse(np.allclose(paths(**fold, **{wavelength: 1.5 * defaults[wavelength]})[0], folded))
+
+    def test_aurora_ray_appearance_controls(self):
+        _, modules, _ = worker.load_catalog(ROOT / "generators")
+        generate = modules["aurora"].generate
+        centers, emission, dimensions = generate(1, 42)
+        wider = generate(1, 42, ray_thickness=2)
+        np.testing.assert_array_equal(wider[0], centers)
+        np.testing.assert_array_equal(wider[1], emission)
+        np.testing.assert_allclose(wider[2], dimensions * [2, 1, 2])
+        steady = generate(1, 42, intensity_variation=0)
+        np.testing.assert_array_equal(steady[0], centers)
+        np.testing.assert_array_equal(steady[2], dimensions)
+        self.assertFalse(np.allclose(steady[1], emission))
+        uniform = generate(1, 42, height_variation=0)
+        np.testing.assert_array_equal(uniform[0][:, [0, 2]], centers[:, [0, 2]])
+        self.assertGreater(np.ptp(dimensions[:, 1]), 0)
+        np.testing.assert_allclose(uniform[2][:, 1], uniform[2][0, 1])
+
+    def test_luminous_box_validation_before_and_after_packing(self):
+        from unittest.mock import patch
+
+        prefix = (
+            'import numpy as np\nPRIMITIVE = "luminous_boxes"\n'
+            'def generate(count, seed):\n'
+            '    p, e, d = [[-1., 0., 2.]], [[0., .5, 1.]], [[.25, 2., 1.]]\n'
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            script, output = root / "boxes.py", root / "points.bin"
+            request = dict(generator="boxes", count=2, world_units="blocks", legacy_display_scale=4)
+            cases = (
+                ("p, e", "must return"),
+                ("p, e, 1.", "shapes"),
+                ("p, e, [1., 2., 3.]", "shapes"),
+                ("p, e * 2, d", "shapes"),
+                ("np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3))", "count"),
+                ("p * 3, e * 3, d * 3", "count"),
+                ("[[np.nan, 0., 0.]], e, d", "finite"),
+                ("p, [[np.inf, 0., 0.]], d", "finite"),
+                ("p, e, [[np.inf, 1., 1.]]", "finite"),
+                ("[[300_000, 0., 0.]], e, d", "magnitude"),
+                ("p, [[0., -.0001, 0.]], d", "emission"),
+                ("p, [[0., 1.00000000001, 0.]], d", "emission"),
+                ("p, e, [[0., 1., 1.]]", "viewer units"),
+                ("p, e, [[-1., 1., 1.]]", "viewer units"),
+                ("p, e, [[250.0000001, 1., 1.]]", "viewer units"),
+                ("p, e, [[1e-50, 1., 1.]]", "represented"),
+                ("p, e, [[1e-45, 250., 1.]]", "represented"),
+            )
+            # Cover the output count guard without allocating one million test records.
+            with patch.object(worker, "MAX_POINTS", 2):
+                for expression, error in cases:
+                    with self.subTest(expression=expression):
+                        script.write_text(prefix + "    return " + expression, encoding="utf-8")
+                        result = worker.generate_request(request, root, output)
+                        self.assertFalse(result["ok"], expression)
+                        self.assertIn(error, result["error"])
+                        self.assertFalse(output.exists())
+            script.write_text(prefix + "    return p, e, d", encoding="utf-8")
+            result = worker.generate_request(request, root, output)
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertEqual(result["count"], 1)
+            self.assertNotIn("curve_vertex_count", result)
+            self.assertFalse(output.with_suffix(".curves.bin").exists())
+            np.testing.assert_array_equal(np.frombuffer(output.read_bytes()[16:], dtype="<f4"),
+                                          [-4, 0, 8, 0, .5, 1, 8, .125, 1, .5])
+
+    def test_luminous_curve_hook_validation_and_legacy_display_scale(self):
+        from unittest.mock import patch
+
+        prefix = (
+            'import numpy as np\nPRIMITIVE = "luminous_boxes"\n'
+            'def generate(count, seed):\n'
+            '    raise AssertionError("worker should use the hook instead")\n'
+            'def generate_with_curves(count, seed):\n'
+            '    boxes = [[-1., 0., 2.]], [[0., .5, 1.]], [[.25, 2., 1.]]\n'
+            '    path = [[-1., 0., 2.], [1., 1., 1.]]\n'
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            script, output = root / "boxes.py", root / "points.bin"
+            request = dict(generator="boxes", count=2, world_units="blocks", legacy_display_scale=4)
+            cases = (
+                ("[], []", "paths"),
+                ("[path[:1]], [[1, 0, 0]]", "shape"),
+                ("[path, path], [[1, 0, 0], [0, 1, 0]]", "count"),
+                ("[path], []", "one finite RGB"),
+                ("[path], [[1.00000000001, 0, 0]]", "one finite RGB"),
+                ("[path], [[1, np.inf, 0]]", "one finite RGB"),
+                ("[[path[0], [np.nan, 0, 0]]], [[1, 0, 0]]", "finite real"),
+                ("[[path[0], [300_000, 0, 0]]], [[1, 0, 0]]", "magnitude"),
+            )
+            curves = output.with_suffix(".curves.bin")
+            with patch.object(worker, "MAX_POINTS", 2):
+                for expression, error in cases:
+                    with self.subTest(expression=expression):
+                        script.write_text(prefix + "    return boxes, " + expression, encoding="utf-8")
+                        result = worker.generate_request(request, root, output)
+                        self.assertFalse(result["ok"], expression)
+                        self.assertIn(error, result["error"])
+                        self.assertFalse(output.exists())
+                        self.assertFalse(curves.exists())
+
+            script.write_text(prefix + "    return boxes, [path], [[1, .5, 0]]", encoding="utf-8")
+            result = worker.generate_request(request, root, output)
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertEqual(result["curve_vertex_count"], 2)
+            np.testing.assert_array_equal(np.frombuffer(curves.read_bytes()[16:], dtype="<f4").reshape(2, 7),
+                                          [[-4, 0, 8, 1, .5, 0, 1], [4, 4, 4, 1, .5, 0, 1]])
 
     def test_per_star_sizes_and_legacy_scripts(self):
         with tempfile.TemporaryDirectory() as temp:

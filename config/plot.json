@@ -10,13 +10,13 @@
     "distance": 288.0,
     "far_clip": 160000.0,
     "near_clip": 0.1599999964237213,
-    "pitch": 40.43994140625,
+    "pitch": 10.439626693725586,
     "target": [
-      176.73036193847656,
-      -165.54893493652344,
-      -52.575828552246094
+      -6.777397155761719,
+      18.416790008544922,
+      -18.757293701171875
     ],
-    "yaw": -36077.4453125
+    "yaw": -36175.5234375
   },
   "generator": {
     "auto_apply": true,
@@ -38,6 +38,25 @@
       "y_extent": 27.5
     },
     "parameters": {
+      "aurora": {
+        "_block_units": 1,
+        "brightness": 0.07500000298023224,
+        "curtain_length": 204.375,
+        "curtains": 3,
+        "gap_count": 0,
+        "gap_width": 1.0,
+        "height_variation": 1.0,
+        "intensity_variation": 1.0,
+        "large_amplitude": 13.333000183105469,
+        "large_wavelength": 137.0,
+        "missing_probability": 0.33000001311302185,
+        "ray_height": 68.0,
+        "ray_spacing": 0.6039999723434448,
+        "ray_thickness": 1.0,
+        "separation": 25.0,
+        "small_amplitude": 5.375,
+        "small_wavelength": 64.43800354003906
+      },
       "block_scaffold": {
         "_block_units": 1,
         "allow_joins": 1,
@@ -973,14 +992,16 @@
         "y_scale": 0.23399999737739563
       }
     },
-    "script": "block_scaffold",
+    "script": "aurora",
     "seed": 1919363634,
     "watch_files": true
   },
   "legacy_display_scale": 16.0,
   "render_mode": 0,
   "round_points": true,
+  "show_box_curves": true,
   "show_curves": false,
+  "show_luminous_boxes": true,
   "show_stars": true,
   "size_scale": 1.0,
   "version": 1,

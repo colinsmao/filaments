@@ -38,8 +38,8 @@ def load_catalog(directory, block_units=False, density_graph=False):
             if not callable(getattr(module, "generate", None)):
                 raise ValueError("Missing generate(count, seed, **params) function")
             primitive = getattr(module, "PRIMITIVE", "points")
-            if primitive not in ("points", "lines"):
-                raise ValueError("PRIMITIVE must be 'points' or 'lines'")
+            if primitive not in ("points", "lines", "luminous_boxes"):
+                raise ValueError("PRIMITIVE must be 'points', 'lines', or 'luminous_boxes'")
             population = primitive == "lines" and callable(getattr(module, "generate_population_source", None))
             parameters, keys = [], set()
             for entry in getattr(module, "PARAMETERS", []):
@@ -65,23 +65,24 @@ def load_catalog(directory, block_units=False, density_graph=False):
                 for hint in ('group', 'section', 'description', 'enabled_if', 'toggle', 'logarithmic', 'slider_max'):
                     if hint in entry:
                         parameters[-1][hint] = entry[hint]
-            axis_fade = getattr(module, 'NATIVE_AXIS_FADE', False)
-            if "fade" not in keys and not axis_fade:
-                parameters.append(dict(FADE_PARAMETER))
-            else:
-                for entry in parameters:
-                    if entry["key"] == "fade":
-                        entry.update(group="Edge fade", toggle=True)
-            for shared in (FADE_WIDTH_PARAMETER, FADE_DENSITY_PARAMETER):
-                if axis_fade:
-                    continue
-                if shared["key"] not in keys:
-                    parameters.append(dict(shared))
+            if primitive != "luminous_boxes":
+                axis_fade = getattr(module, 'NATIVE_AXIS_FADE', False)
+                if "fade" not in keys and not axis_fade:
+                    parameters.append(dict(FADE_PARAMETER))
                 else:
                     for entry in parameters:
-                        if entry["key"] == shared["key"]:
-                            entry.update(group="Edge fade", enabled_if="fade")
-            parameters.extend(dict(entry) for entry in APPEARANCE_PARAMETERS)
+                        if entry["key"] == "fade":
+                            entry.update(group="Edge fade", toggle=True)
+                for shared in (FADE_WIDTH_PARAMETER, FADE_DENSITY_PARAMETER):
+                    if axis_fade:
+                        continue
+                    if shared["key"] not in keys:
+                        parameters.append(dict(shared))
+                    else:
+                        for entry in parameters:
+                            if entry["key"] == shared["key"]:
+                                entry.update(group="Edge fade", enabled_if="fade")
+                parameters.extend(dict(entry) for entry in APPEARANCE_PARAMETERS)
             if primitive == "points" and callable(getattr(module, "generate_density_source", None)):
                 # Field guidance has no random curve length or guide palette.
                 parameters = [p for p in parameters if p['key'] not in ('pp_curve_length', 'pp_curve_colors')]
@@ -104,8 +105,7 @@ def load_catalog(directory, block_units=False, density_graph=False):
                 if callable(getattr(module, 'generate_population_density_source', None)):
                     parameters.append(dict(FIELD_PARAMETER))
             native_math = getattr(module, 'NATIVE_BLOCKS', False)
-            field_consumer = density_graph and (path.stem in NATIVE_CURVE_GENERATORS | {'noise_filaments_branches'}
-                                               or getattr(module, 'SHARED_DENSITY_FIELD', False))
+            field_consumer = uses_density_field(path.stem, module, primitive, density_graph)
             if native_math:
                 # New scripts can declare physical local controls from birth.
                 # Only the legacy shared population/appearance schema converts.
@@ -145,6 +145,84 @@ def load_catalog(directory, block_units=False, density_graph=False):
     return catalog, modules, errors
 
 
+def uses_density_field(name, module, primitive, density_graph):
+    return density_graph and primitive != "luminous_boxes" and (
+        name in NATIVE_CURVE_GENERATORS | {'noise_filaments_branches'}
+        or getattr(module, 'SHARED_DENSITY_FIELD', False))
+
+
+def pack_luminous_boxes(generated, display_scale):
+    import numpy as np
+
+    if not isinstance(generated, (tuple, list)) or len(generated) != 3:
+        raise ValueError("Luminous boxes must return (centers, emission, dimensions)")
+    centers, emission, dimensions = (np.asarray(a) for a in generated)
+    if (centers.ndim != 2 or centers.shape[1] != 3
+            or emission.shape != centers.shape or dimensions.shape != centers.shape):
+        raise ValueError("Luminous box centers, emission, and dimensions must have matching (N, 3) shapes")
+    if not 1 <= len(centers) <= MAX_POINTS:
+        raise ValueError(f"Luminous box count must be in [1, {MAX_POINTS}]")
+    if not all(a.dtype.kind in "fiu" and np.isfinite(a).all() for a in (centers, emission, dimensions)):
+        raise ValueError("Luminous box centers, emission, and dimensions must be finite real numbers")
+    if ((emission < 0) | (emission > 1)).any():
+        raise ValueError("Luminous box emission must be in [0, 1]")
+    centers = centers.astype(np.result_type(centers, np.float64), copy=False)
+    dimensions = dimensions.astype(np.result_type(dimensions, np.float64), copy=False)
+    if (np.abs(centers) > 1e6 / display_scale).any():
+        raise ValueError("Luminous box center magnitude exceeds 1,000,000 viewer units")
+    if ((dimensions <= 0) | (dimensions > 1000 / display_scale)).any():
+        raise ValueError("Luminous box dimensions must be in (0, 1000] viewer units")
+
+    # Validate what the viewer reconstructs, not just the input: a nonzero
+    # dimension or shape can become zero in the float32 wire representation.
+    with np.errstate(under="ignore", invalid="ignore"):
+        dims = (dimensions * display_scale).astype("<f4")
+        sizes = dims.max(axis=1)
+        shapes = dims / sizes[:, None]
+        decoded = sizes[:, None] * shapes
+    if (not np.isfinite(decoded).all() or ((decoded <= 0) | (decoded > 1000)).any()
+            or ((shapes <= 0) | (shapes > 1)).any()):
+        raise ValueError("Luminous box dimensions cannot be represented in FSTAR003")
+    return np.column_stack((centers * display_scale, emission, sizes, shapes)).astype("<f4")
+
+
+def pack_luminous_curves(paths, path_colors, display_scale):
+    import numpy as np
+
+    if not isinstance(paths, (tuple, list)) or not paths:
+        raise ValueError("Luminous curves require a nonempty sequence of paths")
+    colors = np.asarray(path_colors)
+    if (colors.shape != (len(paths), 3) or colors.dtype.kind not in "fiu"
+            or not np.isfinite(colors).all() or ((colors < 0) | (colors > 1)).any()):
+        raise ValueError("Luminous curves require one finite RGB color in [0, 1] per path")
+    arrays = []
+    vertex_count = 0
+    for path in paths:
+        path = np.asarray(path)
+        if path.ndim != 2 or path.shape[1] != 3 or len(path) < 2:
+            raise ValueError("Luminous curve paths must have shape (N, 3) with N at least 2")
+        vertex_count += 2 * (len(path) - 1)
+        if vertex_count > MAX_POINTS:
+            raise ValueError(f"Luminous curve vertex count exceeds {MAX_POINTS}")
+        if path.dtype.kind not in "fiu" or not np.isfinite(path).all():
+            raise ValueError("Luminous curve path coordinates must be finite real numbers")
+        if ((path < -1e6 / display_scale) | (path > 1e6 / display_scale)).any():
+            raise ValueError("Luminous curve position magnitude exceeds 1,000,000 viewer units")
+        arrays.append(path)
+
+    points = np.empty((vertex_count, 7), dtype="<f4")
+    offset = 0
+    for path, color in zip(arrays, colors):
+        end = offset + 2 * (len(path) - 1)
+        scaled = path.astype(np.result_type(path, np.float64), copy=False) * display_scale
+        points[offset:end:2, :3] = scaled[:-1]
+        points[offset+1:end:2, :3] = scaled[1:]
+        points[offset:end, 3:6] = color
+        offset = end
+    points[:, 6] = 1
+    return points
+
+
 def generate_request(request, directory, output):
     import numpy as np
 
@@ -165,12 +243,12 @@ def generate_request(request, directory, output):
         if type(seed) is not int or not 0 <= seed <= 2147483647:
             raise ValueError("seed must be an integer in [0, 2147483647]")
         schema = next(item for item in catalog if item["id"] == selected)
+        primitive = schema["primitive"]
         supplied = request.get("params", {})
         if not isinstance(supplied, dict):
             raise ValueError("params must be an object")
         native_math = getattr(modules[selected], 'NATIVE_BLOCKS', False)
-        field_consumer = density_graph and (selected in NATIVE_CURVE_GENERATORS | {'noise_filaments_branches'}
-                                           or getattr(modules[selected], 'SHARED_DENSITY_FIELD', False))
+        field_consumer = uses_density_field(selected, modules[selected], primitive, density_graph)
         native_blocks = native_math or (block_units and (selected in NATIVE_CURVE_GENERATORS or field_consumer))
         if native_blocks and not native_math and not supplied and schema['population']:
             supplied = {'pop_block_scale': 16}
@@ -217,7 +295,6 @@ def generate_request(request, directory, output):
         response.update(generator=selected, params=returned_params)
         started = time.perf_counter()
         module = modules[selected]
-        primitive = schema["primitive"]
         block_scale = params.get('pop_blocks', params.get('pop_block_scale', 0)) if schema['population'] else 0
         # Only comparison experiments retain an output adapter. Native curves,
         # population and postprocessing already share block coordinates.
@@ -234,6 +311,26 @@ def generate_request(request, directory, output):
         # Existing density generators own their fade stage; all others receive
         # the shared point-stage fallback without changing their signatures.
         native_params = {key: value for key, value in params.items() if key in native_keys}
+        if primitive == "luminous_boxes":
+            generate_with_curves = getattr(module, "generate_with_curves", None)
+            curves = None
+            if callable(generate_with_curves):
+                generated, paths, path_colors = generate_with_curves(count=count, seed=seed, **native_params)
+                curves = pack_luminous_curves(paths, path_colors, display_scale)
+            else:
+                generated = module.generate(count=count, seed=seed, **native_params)
+            boxes = pack_luminous_boxes(generated, display_scale)
+            with output.open("wb") as stream:
+                stream.write(struct.pack("<8sQ", b"FSTAR003", len(boxes)))
+                stream.write(boxes.tobytes())
+            if curves is not None:
+                with output.with_suffix(".curves.bin").open("wb") as stream:
+                    stream.write(struct.pack("<8sQ", b"FSTAR002", len(curves)))
+                    stream.write(curves.tobytes())
+                response["curve_vertex_count"] = len(curves)
+            response.update(ok=True, primitive=primitive, population=False, count=len(boxes),
+                            requested_count=requested_count, generation_ms=(time.perf_counter() - started) * 1000)
+            return response
         density_source = None
         population_density = None
         if schema["population"]:

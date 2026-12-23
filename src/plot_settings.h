@@ -10,6 +10,7 @@ struct PlotSettings {
     float sizeScale = 1.0f;
     bool round = true, showAxes = true, vsync = true, hasCamera = false;
     bool showCurves = true, showStars = true;
+    bool showBoxCurves = false, showLuminousBoxes = true;
     float background[3] = {0.025f, 0.035f, 0.055f};
     Camera camera;
     bool blockUnits = false;
@@ -71,6 +72,8 @@ inline PlotSettings loadPlotSettings(const std::filesystem::path& path) {
     result.showAxes = plotBool(json, "axes", true);
     result.showCurves = plotBool(json, "show_curves", true);
     result.showStars = plotBool(json, "show_stars", true);
+    result.showBoxCurves = plotBool(json, "show_box_curves", false);
+    result.showLuminousBoxes = plotBool(json, "show_luminous_boxes", true);
     result.vsync = plotBool(json, "vsync", true);
     const auto bg = json.find("background");
     if (bg != json.end() && bg->is_array() && bg->size() == 3) {
@@ -100,6 +103,7 @@ inline nlohmann::json plotSettingsJson(const PlotSettings& settings) {
         {"render_mode", settings.renderMode}, {"size_scale", settings.sizeScale},
         {"round_points", settings.round}, {"axes", settings.showAxes}, {"vsync", settings.vsync},
         {"show_curves", settings.showCurves}, {"show_stars", settings.showStars},
+        {"show_box_curves", settings.showBoxCurves}, {"show_luminous_boxes", settings.showLuminousBoxes},
         {"background", {settings.background[0], settings.background[1], settings.background[2]}}};
     if (settings.hasCamera) json["camera"] = {{"yaw", settings.camera.yaw}, {"pitch", settings.camera.pitch},
         {"distance", settings.camera.distance}, {"near_clip", settings.camera.nearClip}, {"far_clip", settings.camera.farClip},

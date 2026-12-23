@@ -18,6 +18,60 @@ evidence freshness and candidate inventory; this does not measure visual quality
 New generations start with every criterion marked unreviewed, including when a
 candidate name is reused.
 
+## Aurora script preview
+
+Select **aurora.py** in **Script**, then click **Ground view** to look up from
+Y = 1.6 blocks on the +Z side. This button moves the camera; editing the script
+does not. With **Reload on script save** enabled, changes to
+[generators/aurora.py](generators/aurora.py) appear without rebuilding the viewer.
+
+Under **Display**, enable **Show curves** to trace each curtain's lower edge in
+a distinct color. The lines follow the original samples, including where rays
+were omitted. Disable **Show aurora** for just the curves. Both are display-only
+settings, saved independently of the star and filament toggles.
+
+Python places vertical rays along winding bands. Each ray has 16 stacked boxes
+with different colors and intensities. **Curtains** (default 3) adds bands and
+boxes. **Ray height scale** (68 blocks) stretches the seeded, unequal lengths
+above their lower edges. **Emission scale** (0.075 per block) changes brightness
+only. Neither scale changes the box count. The seed varies folds, gaps, ray
+dimensions and intensity; the star count and star lighting controls do not apply.
+
+The remaining controls are in the script panel. Use **Generate / reload** if
+automatic reload is off. Their defaults reproduce the original three-control scene.
+
+- **Gaps**: set **Large gaps per curtain** and **Peak missing probability** to
+  **0** to keep every sampled ray. By default each band has two seeded breaks,
+  each 3.6–6.8% of its unfolded length at **Gap width scale** 1. Scale 0 also
+  disables breaks. Separately, individual rays have a 7–33% chance of being
+  skipped, highest in quiet regions. Editing gaps leaves the curves and the
+  properties of surviving rays unchanged.
+- **Curtains and folds**: length is the first band's unfolded X span (220 blocks);
+  later bands are shorter. Longer bands have more samples. Separation is the
+  Z offset between bands (24 blocks). Large and small folds have separate
+  amplitudes (16 and 5 blocks) and wavelengths (about 163 and 43 blocks on
+  the first band). Shorter waves create more bends without adding rays.
+- **Rays**: spacing is nominal before folding (about 0.579 blocks on the first
+  band). Reduce it to add rays if bends still leave visible spaces. Thickness
+  scales both width and depth (mean 1 and 2.25 blocks); thicker rays can look
+  brighter because light accumulates over distance. Height and intensity
+  variation both default to 1. At 0, heights are uniform or local brightness
+  fluctuations disappear, respectively. The end taper and vertical colors remain.
+
+For other shapes, declare `PRIMITIVE = "luminous_boxes"` and `NATIVE_BLOCKS = True`.
+Return `(centers, emission, dimensions)` from `generate(count, seed, **params)`:
+three matching N×3 arrays of XYZ centers in blocks, RGB light per block (0–1),
+and full XYZ dimensions in blocks (positive, at most 1000). N is chosen by the
+script, from 1 to 1,000,000. The worker packs these into the existing `FSTAR003`
+buffer. The viewer adds each box's emission times the distance traveled inside it.
+Overlaps brighten and can saturate. This preview has no absorption, light cast
+onto other objects, or implied Minecraft block equivalent.
+
+For a curve overlay, optionally define `generate_with_curves(count, seed, **params)`.
+The worker calls it instead of `generate` and expects `(boxes, paths, path_colors)`:
+the normal box triple, a list of XYZ polylines, and one RGB color per path.
+Each path is drawn separately; the viewer never connects adjacent curtains.
+
 ## Current scope: planets visible in the screenshots
 
 **Planet parts** opens **Screenshot studies**, viewed from below. The default grid

@@ -280,7 +280,7 @@ GenerationResult runGeneration(const GeneratorRuntime& runtime, const nlohmann::
         if (!result.metadata.value("ok", false)) throw std::runtime_error(result.metadata.value("error", "Generation failed"));
         result.points = readPointFile(directory.path / "points.bin");
         const auto primitive = result.metadata.value("primitive", std::string("points"));
-        if (primitive != "points" && primitive != "lines")
+        if (primitive != "points" && primitive != "lines" && primitive != "luminous_boxes")
             throw std::runtime_error("Unknown geometry primitive");
         if (primitive == "lines" && result.points.size() % 2 != 0)
             throw std::runtime_error("Line buffer must contain endpoint pairs");
@@ -289,6 +289,12 @@ GenerationResult runGeneration(const GeneratorRuntime& runtime, const nlohmann::
             result.stars = readPointFile(directory.path / "points.stars.bin", true);
             if (result.metadata.at("star_count").get<size_t>() != result.stars.size())
                 throw std::runtime_error("Star layer count mismatch");
+        }
+        if (result.metadata.contains("curve_vertex_count")) {
+            if (primitive != "luminous_boxes") throw std::runtime_error("Source curves require luminous boxes");
+            result.curves = readPointFile(directory.path / "points.curves.bin");
+            if (result.curves.size() % 2 || result.metadata.at("curve_vertex_count").get<size_t>() != result.curves.size())
+                throw std::runtime_error("Invalid source curve endpoint count");
         }
     } catch (const std::exception& error) { result.error = error.what(); }
     result.cancelled = *cancel;
